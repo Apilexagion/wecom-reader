@@ -266,5 +266,10 @@ def export_all_command(ctx, output_dir, media_dir, no_custom_emoji_download):
         raise SystemExit(1)
 
 
+from .archiver.cli import cli as _archive_cli
+
+main.add_command(_archive_cli, "archive")
+
+
 if __name__ == "__main__":
     main()

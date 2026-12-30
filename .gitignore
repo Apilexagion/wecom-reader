@@ -41,3 +41,21 @@ watch-runtime-error.log
 watch-supervisor.log
 watch-supervisor.pid
 watch.stop
+
+# Runtime state / logs / caches (never publish)
+*.pid
+*.heartbeat
+*.stamp
+*.bak_memopt
+*.log
+diag_*.log
+_probe.log
+_detach_test.log
+.viewer_cache/
+
+# Private business distribution scripts & org routing (host-specific, not part of the public release)
+daily_pipeline.py
+daily_routing.json
+resume_send.py
+wxwork_send.py
+send_wecom.py

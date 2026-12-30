@@ -126,6 +126,7 @@ def _format_merged_forward(
 
 def _format_quoted_reply(raw) -> Optional[tuple[str, str]]:
     """Split a reply's quoted message from its new text using WeCom's divider."""
+    raw = _strip_auxiliary_segments(raw) if isinstance(raw, bytes) else raw
     mention_segments = _parse_mention_segments(raw) if isinstance(raw, bytes) else None
     values = (
         mention_segments[2]
@@ -186,10 +187,12 @@ def _decode_text_field(data: bytes):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    printable = sum(ch.isprintable() or ch in "\r\n\t" for ch in text)
+    printable = sum(ch.isprintable() or ch.isspace() for ch in text)
     if printable / max(len(text), 1) < 0.85:
         return None
-    if not any(ch.isalnum() or ch in "[](){}<>@#%:/._-，。！？、；：" for ch in text):
+    # A short punctuation-only reply such as "?" or "!" is valid user text;
+    # the old whitelist dropped ASCII "?" / "!" and leaked [binary N bytes].
+    if not any(ch.isprintable() and not ch.isspace() for ch in text):
         return None
     return text
 
@@ -377,6 +380,64 @@ def _parse_mention_segments(raw: bytes):
     return "".join(segments), mentions, segments
 
 
+def _strip_auxiliary_segments(raw: bytes) -> bytes:
+    """Drop non-visible message segments (e.g. type 10 @mention metadata).
+
+    WeCom stores an @ message as segments: a type-10 segment carrying
+    {mentioned uid, display name} followed by the real text segment. The
+    generic protobuf text extractor decoded the metadata display name too,
+    producing a bogus leading "<member name>\\n" line above the message text.
+    Only metadata-only segments are removed; everything else is kept
+    byte-for-byte so existing formatting (emoji spacing, quotes) is unchanged.
+    """
+    if not isinstance(raw, bytes) or not raw:
+        return raw
+    root_fields = _read_protobuf_fields(raw)
+    if not root_fields or any(
+        number != 1 or wire_type != 2 for number, wire_type, _ in root_fields
+    ):
+        return raw
+    kept = []
+    for _, _, payload in root_fields:
+        segment_fields = _read_protobuf_fields(payload)
+        if not segment_fields:
+            return raw
+        segment_type = next(
+            (value for number, wire_type, value in segment_fields
+             if number == 1 and wire_type == 0),
+            None,
+        )
+        segment_payload = next(
+            (value for number, wire_type, value in segment_fields
+             if number == 2 and wire_type == 2),
+            None,
+        )
+        if segment_type is None or segment_payload is None:
+            return raw
+        if segment_type in (10,):
+            continue
+        kept.append(payload)
+    if not kept or len(kept) == len(root_fields):
+        return raw
+
+    def _varint(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            if n:
+                out.append(b | 0x80)
+            else:
+                out.append(b)
+                break
+        return bytes(out)
+
+    buf = bytearray()
+    for payload in kept:
+        buf += b"\x0a" + _varint(len(payload)) + payload
+    return bytes(buf)
+
+
 def _parse_content(raw) -> str:
     """Parse message content, handling binary/protobuf data.
 
@@ -389,7 +450,9 @@ def _parse_content(raw) -> str:
     if isinstance(raw, str):
         return _inline_emoji_only_lines(raw.strip())
     if isinstance(raw, bytes):
-        protobuf_text = _extract_protobuf_text(raw)
+        if not raw:
+            return ""
+        protobuf_text = _extract_protobuf_text(_strip_auxiliary_segments(raw))
         if protobuf_text:
             return _inline_emoji_only_lines(
                 "\n".join(text.strip() for text in protobuf_text if text.strip())

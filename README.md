@@ -87,6 +87,8 @@ docker compose up --build -d
 # 浏览器打开 http://127.0.0.1:18765
 ```
 
+> 注意（2026-12-28 起）：18765 容器已停用；查看器统一使用 18770（`wecom_reader.archiver.viewer_server`，带 AI 媒体分析面板），见上文。此 Docker 段仅作历史参考。
+
 容器将 `./wecom_data` 挂载到 `/data`，并将解密结果保存在
 `./wxwork_decrypted`。从 WXWork.exe 进程提取密钥需要 Windows，Linux
 容器无法访问该进程内存。请先在 Windows 主机的项目目录执行以下命令，

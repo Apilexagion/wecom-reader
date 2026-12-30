@@ -1,5 +1,9 @@
 """wecom-reader — Agent-reusable WeCom (企业微信) local chat reader."""
 
+from .envloader import load_env
+
+load_env()
+
 from .reader import WeComReader
 
 __all__ = ["WeComReader"]

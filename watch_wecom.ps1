@@ -1,5 +1,5 @@
 param(
-    [int]$Interval = 1,
+    [int]$Interval = 5,
     [int]$Timeout = 120
 )
 
@@ -40,7 +40,17 @@ Remove-Item -LiteralPath $StopFile -Force -ErrorAction SilentlyContinue
 Set-Content -LiteralPath $SupervisorPidFile -Value $PID
 Set-Content -LiteralPath $PidFile -Value $PID
 
-$Python = (Get-Command python -ErrorAction Stop).Source
+$VenvPython = Join-Path $ProjectRoot '.venv\Scripts\pythonw.exe'
+if (Test-Path -LiteralPath $VenvPython) {
+    $Python = $VenvPython
+} else {
+    $VenvPython = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
+if (Test-Path -LiteralPath $VenvPython) {
+    $Python = $VenvPython
+} else {
+    $Python = (Get-Command python -ErrorAction Stop).Source
+}
+}
 $Arguments = @(
     '-m', 'wecom_reader.cli',
     '--db-dir', $DbDir,

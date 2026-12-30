@@ -77,10 +77,19 @@ def _enum_memory_regions(handle) -> list[tuple[int, int]]:
 
 def _get_wxwork_pids() -> list[tuple[int, int]]:
     """Get WXWork.exe PIDs sorted by memory usage (descending)."""
+    si = None
+    flags = 0
+    if IS_WINDOWS:
+        flags = 0x08000000  # CREATE_NO_WINDOW
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
     r = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq WXWork.exe", "/FO", "CSV", "/NH"],
         capture_output=True,
         text=True,
+        creationflags=flags,
+        startupinfo=si,
     )
     pids = []
     for line in r.stdout.strip().split("\n"):

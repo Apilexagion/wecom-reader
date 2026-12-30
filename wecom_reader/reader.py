@@ -145,6 +145,15 @@ class WeComReader:
 
         return result
 
+    def reset_keys(self) -> None:
+        """Drop cached keys + source signatures so next init() re-extracts keys.
+
+        Needed when WXWork.exe restarts and the old key map no longer matches
+        newly written DB pages (otherwise decryption silently fails forever).
+        """
+        self._key_map = None
+        self._source_signatures.clear()
+
     def init(
         self,
         timeout: int = 120,

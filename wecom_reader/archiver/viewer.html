@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>企微聊天记录查看器 · AI 识别版</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: #f0f2f5; height: 100vh; overflow: hidden; }
+.app { display: flex; height: 100vh; }
+.sidebar { width: 320px; background: #fff; border-right: 1px solid #e8e8e8; display: flex; flex-direction: column; }
+.sidebar-header { padding: 14px 16px; border-bottom: 1px solid #e8e8e8; }
+.sidebar-header h2 { font-size: 16px; color: #333; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #52c41a; display: inline-block; }
+.dot.off { background: #ff4d4f; }
+.sidebar-header input { width: 100%; padding: 8px 12px; border: 1px solid #d9d9d9; border-radius: 6px; font-size: 14px; outline: none; }
+.sidebar-header input:focus { border-color: #1890ff; }
+.session-count { padding: 4px 16px; font-size: 12px; color: #999; background: #fafafa; border-bottom: 1px solid #f0f0f0; }
+.session-list { flex: 1; overflow-y: auto; }
+.session-item { padding: 12px 16px; border-bottom: 1px solid #f0f0f0; cursor: pointer; transition: background .15s; }
+.session-item:hover { background: #f5f5f5; }
+.session-item.active { background: #e6f7ff; border-left: 3px solid #1890ff; }
+.session-name { font-size: 14px; color: #333; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-meta { display: flex; justify-content: space-between; margin-top: 4px; }
+.session-type { font-size: 11px; color: #999; background: #f0f0f0; padding: 1px 6px; border-radius: 3px; }
+.session-type.internal_group { color: #237804; background: #f6ffed; }
+.session-type.external_group { color: #ad6800; background: #fffbe6; }
+.session-time { font-size: 11px; color: #bbb; }
+.session-preview { display: block; width: 100%; height: 17px; margin-top: 5px; color: #8c8c8c; font-size: 12px; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.main { flex: 1; display: flex; flex-direction: column; background: #f0f2f5; }
+.chat-header { padding: 12px 20px; background: #fff; border-bottom: 1px solid #e8e8e8; display: flex; align-items: center; gap: 10px; }
+.chat-header h3 { font-size: 15px; color: #333; flex: 1; }
+.btn { border: 0; border-radius: 6px; padding: 7px 13px; font-size: 12.5px; cursor: pointer; }
+.btn-blue { background: #1890ff; color: #fff; }
+.btn-blue:hover { background: #40a9ff; }
+.btn-orange { background: #fa8c16; color: #fff; }
+.btn-orange:hover { background: #ffa940; }
+.btn:disabled { opacity: .6; cursor: wait; }
+.status-bar { padding: 6px 20px; background: #fafafa; border-bottom: 1px solid #f0f0f0; font-size: 11.5px; color: #8c8c8c; display: flex; gap: 16px; }
+.status-bar b { color: #333; }
+.message-area { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.msg { max-width: 74%; min-width: 0; display: flex; flex-direction: column; }
+.msg.sent { align-self: flex-end; }
+.msg.received { align-self: flex-start; }
+.msg-sender { font-size: 12px; color: #999; margin-bottom: 4px; }
+.msg-bubble { min-width: 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; word-break: break-word; white-space: pre-wrap; }
+.msg.sent .msg-bubble { background: #95ec69; color: #333; border-bottom-right-radius: 2px; }
+.msg.received .msg-bubble { background: #fff; color: #333; border-bottom-left-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.msg-type-tag { font-size: 10px; color: #fff; background: #1890ff; padding: 1px 5px; border-radius: 3px; margin-left: 6px; }
+.msg-type-tag.image { background: #722ed1; }
+.msg-type-tag.voice { background: #fa8c16; }
+.msg-type-tag.file { background: #13c2c2; }
+.media-card { margin-top: 2px; max-width: 420px; }
+.media-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: #555; }
+.kind-chip { font-size: 10.5px; color: #fff; padding: 1px 6px; border-radius: 3px; background: #13c2c2; flex: none; }
+.kind-chip.image { background: #722ed1; }
+.kind-chip.voice { background: #fa8c16; }
+.kind-chip.video { background: #eb2f96; }
+.kind-chip.file { background: #13c2c2; }
+.media-name { font-size: 12.5px; color: #333; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media-file-box { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 6px; background: #f5f8ff; border: 1px solid #d6e4ff; text-decoration: none; color: #1677ff; }
+.media-file-box .fname { font-size: 13px; color: #1f3a60; word-break: break-all; }
+.media-file-box .fsize { font-size: 11px; color: #8c9bb0; margin-top: 2px; }
+.media-image { display: block; max-width: min(360px, 100%); max-height: 320px; margin-top: 0; border-radius: 6px; cursor: zoom-in; }
+.media-video { display: block; width: min(420px, 100%); max-height: 320px; margin-top: 0; border-radius: 6px; background: #111; }
+.media-audio { display: block; width: 300px; max-width: 100%; height: 38px; margin-top: 0; }
+.media-link { display: block; margin-top: 0; color: #1677ff; text-decoration: none; word-break: break-all; }
+.media-missing { display: block; margin-top: 4px; color: #999; font-size: 12px; }
+.msg-time { font-size: 11px; color: #bbb; margin-top: 4px; }
+.msg.sent .msg-time { text-align: right; }
+.ai-box { margin-top: 8px; padding: 9px 11px; border-radius: 6px; background: #f6ffed; border: 1px solid #b7eb8f; font-size: 12.5px; line-height: 1.55; color: #333; }
+.ai-box.auto { background: #f0f5ff; border-color: #adc6ff; }
+.ai-head { font-weight: 600; color: #389e0d; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ai-box.auto .ai-head { color: #1d39c4; }
+.ai-badge { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: #52c41a; color: #fff; font-weight: 400; }
+.ai-box.auto .ai-badge { background: #1890ff; }
+.ai-box.failed { background: #fff2f0; border-color: #ffccc7; }
+.ai-box.failed .ai-head { color: #cf1322; }
+.ai-box.failed .ai-badge { background: #ff4d4f; }
+.ai-row { margin: 3px 0; }
+.ai-label { color: #888; font-size: 11px; }
+.ai-tag { display: inline-block; font-size: 10.5px; background: #e6f7ff; color: #0958d9; border-radius: 3px; padding: 1px 5px; margin: 1px 3px 1px 0; }
+.ai-cat { display: inline-block; font-size: 10.5px; background: #fff7e6; color: #ad6800; border-radius: 3px; padding: 1px 6px; margin-right: 4px; }
+.ai-slot { display: inline-block; font-size: 10.5px; background: #f9f0ff; color: #531dab; border-radius: 3px; padding: 1px 6px; margin-right: 4px; }
+.empty-state { display: flex; align-items: center; justify-content: center; height: 100%; color: #999; font-size: 15px; }
+.loading { text-align: center; padding: 20px; color: #999; }
+.lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 99; }
+.lightbox img { max-width: 92vw; max-height: 92vh; }
+.toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 10px 18px; border-radius: 6px; font-size: 13px; z-index: 100; display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <h2><span class="dot" id="liveDot"></span> 企微聊天记录查看器 <span style="font-size:11px;color:#fa8c16;font-weight:400">AI 识别版</span></h2>
+      <input id="convSearch" type="search" placeholder="搜索会话名…" autocomplete="off">
+    </div>
+    <div class="session-count" id="sessionCount">加载中…</div>
+    <div class="session-list" id="sessionList"></div>
+  </aside>
+  <div class="main">
+    <div class="chat-header">
+      <h3 id="chatTitle">选择一个会话</h3>
+      <button class="btn btn-blue" id="refreshBtn" title="立即拉取最新数据并完成摘要">立即拉取最新数据</button>
+      <button class="btn btn-orange" id="manualBtn" title="手动触发深度 AI 分析/汇总">每日 AI 分析/汇总</button>
+    </div>
+    <div class="status-bar" id="statusBar">实时守护检测中…</div>
+    <div class="message-area" id="messageArea"><div class="empty-state">从左侧选择会话查看聊天与 AI 识别结果</div></div>
+  </div>
+</div>
+<div class="lightbox" id="lightbox"><img id="lightboxImg"></div>
+<div class="toast" id="toast"></div>
+<script>
+let sessions = [], current = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',3200); }
+function fmt(ts){ if(!ts)return ''; const d=new Date(Number(ts)*1000); return isNaN(d)?'':d.toLocaleString('zh-CN',{hour12:false}); }
+
+async function loadSessions(){
+  const r = await fetch('/api/sessions?limit=300'); const d = await r.json();
+  sessions = d.sessions||[]; renderSessions();
+}
+function renderSessions(){
+  const kw = $('convSearch').value.trim().toLowerCase();
+  const list = sessions.filter(s => !kw || (s.name||'').toLowerCase().includes(kw));
+  $('sessionCount').textContent = `会话 ${list.length} / ${sessions.length}`;
+  $('sessionList').innerHTML = list.map(s => `<div class="session-item ${current===s.id?'active':''}" data-id="${esc(s.id)}">
+    <div class="session-name">${esc(s.name||s.id)}</div>
+    <div class="session-meta"><span class="session-type ${esc(s.category||'')}">${esc(s.category_label||s.type||'会话')}</span><span class="session-time">${fmt(s.last_message_time)}</span></div>
+    <span class="session-preview">${esc(s.last_message_preview||'')}</span></div>`).join('');
+  document.querySelectorAll('.session-item').forEach(el=>el.onclick=()=>selectSession(el.dataset.id));
+}
+async function selectSession(id){
+  current = id; renderSessions();
+  const s = sessions.find(x=>x.id===id); $('chatTitle').textContent = s ? (s.name||s.id) : id;
+  $('messageArea').innerHTML = '<div class="loading">加载中…</div>';
+  const r = await fetch('/api/messages?session_id='+encodeURIComponent(id)+'&limit=100');
+  const d = await r.json();
+  const msgs = d.messages||[];
+  if(!msgs.length){ $('messageArea').innerHTML='<div class="empty-state">暂无消息</div>'; return; }
+  $('messageArea').innerHTML = msgs.map(renderMsg).join('');
+  $('messageArea').scrollTop = $('messageArea').scrollHeight;
+}
+const KIND_CN={image:'图片',file:'文件',voice:'语音',video:'视频'};
+function humanSize(n){ if(!n) return ''; if(n<1024) return n+' B'; if(n<1048576) return (n/1024).toFixed(1)+' KB'; return (n/1048576).toFixed(1)+' MB'; }
+function mediaLabel(a){
+  const kind=a.kind||'file';
+  let name=a.name||'';
+  if(!name) name = kind==='image'?'未命名图片':kind==='voice'?'语音消息':kind==='video'?'视频':'文件';
+  return {kind, name};
+}
+function renderAtt(a){
+  const {kind,name}=mediaLabel(a);
+  const chip=`<span class="kind-chip ${kind}">${KIND_CN[kind]||'媒体'}</span>`;
+  const head=`<div class="media-head">${chip}<span class="media-name" title="${esc(name)}">${esc(name)}</span></div>`;
+  if(!a.available||!a.path){
+    return `<div class="media-card">${head}<span class="media-missing">原始文件未缓存到本机（仅保留归档记录）</span></div>`;
+  }
+  const url='/api/media/'+a.path.split('/').map(encodeURIComponent).join('/');
+  let body='';
+  if(kind==='image') body=`<img class="media-image" src="${url}" loading="lazy" onclick="openLightbox('${url}')">`;
+  else if(kind==='video') body=`<video class="media-video" controls preload="metadata" src="${url}"></video>`;
+  else if(kind==='voice') body=`<audio class="media-audio" controls preload="metadata" src="${url}"></audio>`;
+  else body=`<a class="media-file-box" href="${url}" target="_blank"><div><div class="fname">📄 ${esc(name)}</div><div class="fsize">${esc(humanSize(a.size))}</div></div></a>`;
+  return `<div class="media-card">${head}${body}</div>`;
+}
+function renderAI(list){
+  if(!list||!list.length) return '';
+  return list.map(a=>{
+    const failed = a.analyzer==='ai-media-failed';
+    const auto = a.status==='auto';
+    const pending = !failed && a.status!=='done' && a.status!=='auto';
+    let head, badge;
+    if(failed){ head='内容识别失败（未分析原文）'; badge='未识别'; }
+    else if(pending){ head='AI 识别'; badge='待分析'; }
+    else if(auto){ head='自动摘要'; badge='自动'; }
+    else { head='AI 基于媒体内容识别'; badge='已分析'; }
+    let h = `<div class="ai-box ${auto?'auto':''} ${pending?'pending':''} ${failed?'failed':''}"><div class="ai-head">${head}<span class="ai-badge">${badge}</span>`;
+    if(a.business_category && !failed) h += `<span class="ai-cat">${esc(a.business_category)}</span>`;
+    if(a.doc_slot && !failed) h += `<span class="ai-slot">${esc(a.doc_slot)}</span>`;
+    h += `</div>`;
+    if(pending && !a.media_content && !a.semantic_summary) h += `<div class="ai-row" style="color:#999">等待 AI 基于媒体内容识别…</div>`;
+    if(a.media_content) h += `<div class="ai-row"><span class="ai-label">识别内容：</span>${esc(a.media_content).slice(0,600)}</div>`;
+    if(a.semantic_summary) h += `<div class="ai-row"><span class="ai-label">摘要：</span>${esc(a.semantic_summary).slice(0,300)}</div>`;
+    if(a.context_summary) h += `<div class="ai-row"><span class="ai-label">上下文：</span>${esc(a.context_summary).slice(0,250)}</div>`;
+    if(a.free_tags && a.free_tags.length) h += `<div class="ai-row">${a.free_tags.map(t=>`<span class="ai-tag">${esc(t)}</span>`).join('')}</div>`;
+    h += `</div>`;
+    return h;
+  }).join('');
+}
+const MEDIA_PLACEHOLDERS = {'[图片]':1,'[文件]':1,'[语音]':1,'[视频]':1,'[动画表情]':1};
+function renderMsg(m){
+  const atts=m.attachments||[];
+  let txt=(m.content||'').trim();
+  if(atts.length && MEDIA_PLACEHOLDERS[txt]) txt='';
+  const attsHtml=atts.map(renderAtt).join('');
+  const ai=renderAI(m.ai_recognitions);
+  return `<div class="msg received"><div class="msg-sender">${esc(m.sender_name||m.sender_id||'')}</div>
+    <div class="msg-bubble">${txt?`<div class="msg-text">${esc(txt)}</div>`:''}${attsHtml}${ai}</div>
+    <div class="msg-time">${fmt(m.send_time)}</div></div>`;
+}
+function openLightbox(url){ $('lightboxImg').src=url; $('lightbox').style.display='flex'; }
+$('lightbox').onclick=()=>$('lightbox').style.display='none';
+$('convSearch').oninput=renderSessions;
+$('refreshBtn').onclick=async()=>{
+  const b=$('refreshBtn'); b.disabled=true; b.textContent='拉取中…';
+  try{ const r=await fetch('/api/refresh',{method:'POST'}); const d=await r.json();
+    toast(d.success?`已拉取：新增 ${d.collect.new_records||0} 条，自动摘要 ${d.summarize.auto_summarized||0} 条`:'拉取失败：'+d.error);
+    await loadSessions(); if(current) await selectSession(current); await loadStatus();
+  }catch(e){ toast('请求失败：'+e); }
+  b.disabled=false; b.textContent='立即拉取最新数据';
+};
+$('manualBtn').onclick=async()=>{
+  const b=$('manualBtn'); b.disabled=true;
+  try{ const r=await fetch('/api/manual-analyze',{method:'POST'}); const d=await r.json();
+    toast(d.success?`待深度分析 ${d.pending_count} 条，清单已生成（由 WorkBuddy 手动执行）`:'失败');
+  }catch(e){ toast('请求失败：'+e); }
+  b.disabled=false;
+};
+async function loadStatus(){
+  try{ const d=await (await fetch('/api/status')).json();
+    $('liveDot').className='dot'+(d.daemon_alive?'':' off');
+    const full=(d.sets||[]).find(s=>s.name==='wecom_conversation_archive');
+    const incs=(d.sets||[]).filter(s=>s.name!=='wecom_conversation_archive');
+    $('statusBar').innerHTML=`<span>实时守护：<b>${d.daemon_alive?'运行中':'已停止'}</b></span>
+      <span>已归档原始数据：<b>${full?full.total_records:0}</b> 条</span>
+      <span>已深度分析：<b>${full?full.analyzed:0}</b> / 自动摘要：<b>${full?(full.total_records-full.analyzed):0}</b></span>
+      <span>增量目录：<b>${incs.length}</b> 个</span>
+      <span>AI 关联消息：<b>${d.ai_index_size}</b></span>`;
+  }catch(e){}
+}
+async function boot(){
+  await loadSessions(); loadStatus(); setInterval(loadStatus,15000);
+  const cid = new URLSearchParams(location.search).get('cid');
+  if(cid && sessions.some(s=>s.id===cid)) await selectSession(cid);
+}
+boot();
+</script>
+</body>
+</html>

@@ -1,8 +1,11 @@
+# RETIRED 2026-12-28: 查看器统一只用主机端口 18770（wecom_reader.archiver.viewer_server，
+# 带 AI 媒体分析面板）。本 compose 的 18765 容器 mmj_wecom_archive 已停用并置 restart: "no"；
+# 源码仅留作回滚参考，不要再启动。
 services:
   wecom-reader:
     build:
       context: .
-    container_name: wecom-reader
+    container_name: mmj_wecom_archive
     environment:
       WXWORK_DB_DIR: /data
       WECOM_MEDIA_DIR: /media
@@ -33,4 +36,4 @@ services:
       - ./media_archive:/archive
       # Keep the local Whisper model across container rebuilds.
       - ./whisper_models:/models
-    restart: unless-stopped
+    restart: "no"
