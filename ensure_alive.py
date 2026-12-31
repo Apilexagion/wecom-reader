@@ -44,6 +44,8 @@ AI_LOG = os.path.join(ROOT, "ai-analyze.log")
 AI_STAMP = os.path.join(ROOT, "ai-auto.stamp")
 HIDER_SCRIPT = os.path.join(ROOT, "ollama_window_hider.pyw")
 HIDER_HB = os.path.join(ROOT, "ollama-hider.heartbeat")
+BACKFILL_STAMP = os.path.join(ROOT, "backfill.stamp")
+BACKFILL_INTERVAL = 600  # 10 min: lazy-cached originals can appear after archival
 
 
 def log(msg):
@@ -129,6 +131,29 @@ def kick_ai_incremental():
         log(f"kick_ai_error {exc!r}")
 
 
+def kick_backfill():
+    """Backfill archived records whose original appeared in Cache too late.
+
+    Runs in a short-lived hidden child every ~10 min. When it recovers an
+    original it resets the record to pending; the normal AI incremental kick
+    then analyzes it on the next cycle.
+    """
+    try:
+        if os.path.isfile(BACKFILL_STAMP) and time.time() - os.path.getmtime(BACKFILL_STAMP) < BACKFILL_INTERVAL:
+            return
+        with open(BACKFILL_STAMP, "w", encoding="ascii") as f:
+            f.write(str(int(time.time())))
+        log_f = open(AI_LOG, "a", encoding="utf-8")
+        try:
+            subprocess.Popen([AI_PY, "-m", "wecom_reader.archiver.backfill"],
+                             cwd=ROOT, creationflags=CREATE_NO_WINDOW,
+                             stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f, close_fds=True)
+        finally:
+            log_f.close()
+    except Exception as exc:  # noqa: BLE001
+        log(f"kick_backfill_error {exc!r}")
+
+
 def main():
     handle = acquire_mutex()
     if handle is None:
@@ -148,6 +173,7 @@ def main():
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, close_fds=True)
             log("started ollama_window_hider (heartbeat stale/missing)")
+        kick_backfill()
         kick_ai_incremental()
     except Exception as exc:  # noqa: BLE001
         log(f"ensure_alive_error {exc!r}")

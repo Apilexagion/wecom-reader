@@ -484,7 +484,13 @@ def process_item(rid, rec, path, frames=None):
     kind = m["kind"]
     name = rec["traceability"].get("original_name") or ""
     if not path or not os.path.isfile(path):
-        return failed_block(rec, "原始文件未缓存到本机，无法读取原文件", SCOPE_ALL.get(kind, "整个文件"))
+        t = rec.get("traceability", {})
+        if t.get("message_content_type") == 101 or "tpdownloadmedia" in (t.get("message_text") or ""):
+            reason = ("企微互通/外链消息的原图未下载到本机缓存"
+                      "（需在企微中打开该图片触发下载；缓存到达后会自动回填并重新分析）")
+        else:
+            reason = "原始文件未缓存到本机，无法读取原文件"
+        return failed_block(rec, reason, SCOPE_ALL.get(kind, "整个文件"))
 
     if kind == "voice":
         tr = (m.get("voice_transcript_wecom") or "").strip()

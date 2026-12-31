@@ -61,7 +61,7 @@ def _media_index(media_dir: str | None) -> dict[str, dict[str, list[dict]]]:
                 continue
             rel = os.path.relpath(full, media_dir).replace(os.sep, "/")
             top = rel.split("/", 1)[0].casefold()
-            item = {"path": rel, "name": name.casefold(), "size": size, "top": top}
+            item = {"path": rel, "name": name.casefold(), "size": size, "top": top, "_full": full}
             idx["size"].setdefault(size, []).append(item)
             idx["name"].setdefault(item["name"], []).append(item)
             idx["stem"].setdefault(os.path.splitext(item["name"])[0], []).append(item)
@@ -69,19 +69,38 @@ def _media_index(media_dir: str | None) -> dict[str, dict[str, list[dict]]]:
 
 
 def _resolve_cache(row: sqlite3.Row, kind: str, idx: dict) -> str | None:
-    kind_dir = {"image": "image", "video": "video", "voice": "voice", "file": "file"}[kind]
-    def only_kind(items):
-        return [i for i in items if i["top"] == kind_dir]
+    """Locate a cache file by exact size/name, preferring the matching kind dir.
 
+    WeCom sometimes stores an image under Cache/File (or vice versa), so a
+    strict ``top == kind_dir`` filter can miss real originals. When the row
+    carries an md5, verify candidates by hash to avoid mis-pairing files of
+    identical size. Returns a Cache-relative path or None.
+    """
+    kind_dir = {"image": "image", "video": "video", "voice": "voice", "file": "file"}[kind]
     target = int(row["size"] or 0)
-    cands = only_kind(idx["size"].get(target, []))
+    md5 = (row["md5"] or "").lower()
+
+    cands = list(idx["size"].get(target, []))
     if not cands and row["name"]:
-        cands = only_kind(idx["name"].get((row["name"] or "").casefold(), []))
+        cands = list(idx["name"].get((row["name"] or "").casefold(), []))
     if not cands and row["name"]:
-        cands = only_kind(idx["stem"].get(os.path.splitext((row["name"] or "").casefold())[0], []))
+        cands = list(idx["stem"].get(os.path.splitext((row["name"] or "").casefold())[0], []))
     if not cands:
         return None
-    cands.sort(key=lambda i: abs(i["size"] - target))
+
+    # Prefer same-kind dir, then exact size, then smaller size delta.
+    cands.sort(key=lambda i: (i["top"] != kind_dir, abs(i["size"] - target)))
+    if md5:
+        for item in cands:
+            if item["size"] != target:
+                continue
+            try:
+                if media.file_hash(item["_full"]) == md5:
+                    return item["path"]
+            except OSError:
+                continue
+        # md5 present but no exact-size candidate matched -> do not guess by name
+        return None
     return cands[0]["path"]
 
 
