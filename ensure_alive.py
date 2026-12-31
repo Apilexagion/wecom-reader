@@ -45,7 +45,7 @@ AI_STAMP = os.path.join(ROOT, "ai-auto.stamp")
 HIDER_SCRIPT = os.path.join(ROOT, "ollama_window_hider.pyw")
 HIDER_HB = os.path.join(ROOT, "ollama-hider.heartbeat")
 BACKFILL_STAMP = os.path.join(ROOT, "backfill.stamp")
-BACKFILL_INTERVAL = 600  # 10 min: lazy-cached originals can appear after archival
+BACKFILL_INTERVAL = 120  # 2 min: recover lazy-cached + CDN interop originals quickly
 
 
 def log(msg):
