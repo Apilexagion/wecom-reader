@@ -87,6 +87,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
 .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 99; }
 .lightbox img { max-width: 92vw; max-height: 92vh; }
 .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 10px 18px; border-radius: 6px; font-size: 13px; z-index: 100; display: none; }
+.refresh-progress { padding: 7px 20px; background: #e6f7ff; border-bottom: 1px solid #91d5ff; font-size: 12px; color: #0958d9; display: none; }
+.refresh-progress .bar { height: 4px; background: #bae7ff; border-radius: 2px; margin-top: 5px; overflow: hidden; }
+.refresh-progress .bar > i { display: block; height: 100%; background: #1890ff; transition: width .3s; }
 </style>
 </head>
 <body>
@@ -105,6 +108,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
       <button class="btn btn-blue" id="refreshBtn" title="立即拉取最新数据并完成摘要">立即拉取最新数据</button>
       <button class="btn btn-orange" id="manualBtn" title="手动触发深度 AI 分析/汇总">每日 AI 分析/汇总</button>
     </div>
+    <div class="refresh-progress" id="refreshProgress"><span id="refreshStage">拉取中…</span><div class="bar"><i id="refreshBar" style="width:0%"></i></div></div>
     <div class="status-bar" id="statusBar">实时守护检测中…</div>
     <div class="message-area" id="messageArea"><div class="empty-state">从左侧选择会话查看聊天与 AI 识别结果</div></div>
   </div>
@@ -115,7 +119,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
 let sessions = [], current = null;
 const $ = id => document.getElementById(id);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; setTimeout(()=>t.style.display='none',3200); }
+let _toastTimer=null;
+function toast(msg,ms=3200){ const t=$('toast'); t.textContent=msg; t.style.display='block'; if(_toastTimer)clearTimeout(_toastTimer); _toastTimer=setTimeout(()=>t.style.display='none',ms); }
 function fmt(ts){ if(!ts)return ''; const d=new Date(Number(ts)*1000); return isNaN(d)?'':d.toLocaleString('zh-CN',{hour12:false}); }
 
 async function loadSessions(){
@@ -204,13 +209,36 @@ function renderMsg(m){
 function openLightbox(url){ $('lightboxImg').src=url; $('lightbox').style.display='flex'; }
 $('lightbox').onclick=()=>$('lightbox').style.display='none';
 $('convSearch').oninput=renderSessions;
+async function pollRefresh(jobId){
+  const b=$('refreshBtn'), box=$('refreshProgress');
+  box.style.display='block';
+  for(let i=0;i<900;i++){
+    let d;
+    try{ d=await (await fetch('/api/refresh/status/'+encodeURIComponent(jobId))).json(); }
+    catch(e){ break; }
+    const pct=d.progress||0;
+    b.textContent=`拉取中 ${pct}%`;
+    $('refreshStage').textContent=`${d.stage||'处理中'} · ${pct}% · ${d.elapsed||0}s`;
+    $('refreshBar').style.width=pct+'%';
+    if(d.done){
+      box.style.display='none'; b.disabled=false; b.textContent='立即拉取最新数据';
+      if(d.success){
+        const c=(d.result&&d.result.collect)||{}, s=(d.result&&d.result.summarize)||{};
+        toast(`已拉取：新增 ${c.new_records||0} 条，自动摘要 ${s.auto_summarized||0} 条（${d.elapsed}s）`);
+        await loadSessions(); if(current) await selectSession(current); await loadStatus();
+      }else toast('拉取失败：'+(d.error||'未知错误'),6000);
+      return;
+    }
+    await new Promise(r=>setTimeout(r,800));
+  }
+  box.style.display='none'; b.disabled=false; b.textContent='立即拉取最新数据';
+}
 $('refreshBtn').onclick=async()=>{
-  const b=$('refreshBtn'); b.disabled=true; b.textContent='拉取中…';
+  const b=$('refreshBtn'); b.disabled=true; b.textContent='提交中…';
   try{ const r=await fetch('/api/refresh',{method:'POST'}); const d=await r.json();
-    toast(d.success?`已拉取：新增 ${d.collect.new_records||0} 条，自动摘要 ${d.summarize.auto_summarized||0} 条`:'拉取失败：'+d.error);
-    await loadSessions(); if(current) await selectSession(current); await loadStatus();
-  }catch(e){ toast('请求失败：'+e); }
-  b.disabled=false; b.textContent='立即拉取最新数据';
+    if(!d.job_id) throw new Error(d.error||'未返回任务号');
+    await pollRefresh(d.job_id);
+  }catch(e){ toast('请求失败：'+e,6000); b.disabled=false; b.textContent='立即拉取最新数据'; }
 };
 $('manualBtn').onclick=async()=>{
   const b=$('manualBtn'); b.disabled=true;

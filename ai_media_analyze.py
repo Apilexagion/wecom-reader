@@ -48,7 +48,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, ROOT)
 
-from wecom_reader.archiver import apply, config, store  # noqa: E402
+from wecom_reader.archiver import ai_progress, apply, config, store  # noqa: E402
+from wecom_reader.reader import WeComReader  # noqa: E402
 
 OLLAMA = os.environ.get("OLLAMA", "http://127.0.0.1:11434").rstrip("/") + "/api/chat"
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b")
@@ -78,11 +79,90 @@ _print_lock = threading.Lock()
 _done = 0
 _total = 0
 _start = time.time()
+PROGRESS_STATE_PATH = os.path.join(PROJ, "_analysis_work", "ai_progress_state.json")
+_PROGRESS: dict = {}
+_PROGRESS_LOCK = threading.Lock()
+_LAST_LLM_STATS: dict = {}
+_STATS_LOCK = threading.Lock()
 
 
 def log(msg):
     with _print_lock:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def _save_progress():
+    if not _PROGRESS:
+        return
+    try:
+        os.makedirs(os.path.dirname(PROGRESS_STATE_PATH), exist_ok=True)
+        with _PROGRESS_LOCK:
+            snapshot = json.loads(json.dumps(_PROGRESS, ensure_ascii=False))
+        tmp = PROGRESS_STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snapshot, f, ensure_ascii=False)
+        os.replace(tmp, PROGRESS_STATE_PATH)
+    except OSError:
+        pass
+
+
+def _spawn_progress_window():
+    """Launch the fixed-purpose progress console (non-activating, auto-close)."""
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        sibling = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(sibling):
+            exe = sibling
+    try:
+        subprocess.Popen(
+            [exe, "-m", "wecom_reader.archiver.ai_progress", PROGRESS_STATE_PATH, str(os.getpid())],
+            cwd=PROJ,
+            creationflags=0x00000010,  # CREATE_NEW_CONSOLE
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except OSError as exc:
+        log(f"progress window launch failed: {exc}")
+
+
+def _session_name_map():
+    """Map conversation_id -> human-readable group/contact name."""
+    out = {}
+    try:
+        reader = WeComReader(
+            db_dir=os.environ.get("WXWORK_DB_DIR") or os.path.expanduser("~/Documents/WXWork/Data"),
+            decrypted_dir=os.path.join(PROJ, "wxwork_decrypted"),
+            media_dir=os.environ.get("WECOM_MEDIA_DIR") or os.path.expanduser("~/Documents/WXWork/Cache"),
+        )
+        for s in reader.list_sessions(limit=1000):
+            if s.get("id"):
+                out[str(s["id"])] = s.get("name") or s.get("roomname_remark") or str(s["id"])
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _record_llm_stats():
+    """Fold the last Ollama inference metrics into the live progress state."""
+    with _STATS_LOCK:
+        st = dict(_LAST_LLM_STATS)
+        _LAST_LLM_STATS.clear()
+    if not st or not _PROGRESS:
+        return
+    with _PROGRESS_LOCK:
+        s = _PROGRESS.setdefault("stats", {})
+        s["llm_calls"] = int(s.get("llm_calls") or 0) + 1
+        for key, acc in (("ttft", "ttft_samples"), ("tok_s", "tok_s_samples")):
+            val = st.get(key)
+            if val is not None:
+                arr = s.setdefault(acc, [])
+                arr.append(val)
+                s[key] = round(val, 2)
+                s["avg_" + key] = round(sum(arr) / len(arr), 2)
+        if st.get("eval_count") is not None:
+            s["eval_count"] = st["eval_count"]
 
 
 def clean_snippet(text, n=70):
@@ -293,10 +373,15 @@ def extract_file(path, ext):
 
 
 # ---------------------------------------------------------------- LLM
-def ollama_chat(prompt, images=None, timeout=240):
+def ollama_chat_with_stats(prompt, images=None, timeout=240):
+    """Call Ollama streaming and return (text, metrics).
+
+    Metrics include first-token latency (TTFT), tokens/s, eval token count
+    and total duration. Falls back to a non-streaming call if streaming fails.
+    """
     payload = {
         "model": MODEL,
-        "stream": False,
+        "stream": True,
         "think": False,
         "keep_alive": "10m",  # 空闲10分钟自动卸载释放~3.3G；重新拉起由 ollama_window_hider 隐藏黑框
         "messages": [{"role": "user", "content": prompt}],
@@ -307,15 +392,51 @@ def ollama_chat(prompt, images=None, timeout=240):
     data = json.dumps(payload).encode("utf-8")
     last = None
     for attempt in range(2):
+        t0 = time.perf_counter()
         try:
             req = urllib.request.Request(OLLAMA, data=data, headers={"Content-Type": "application/json"})
+            parts, meta, ttft = [], {}, None
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                obj = json.load(resp)
-            return obj.get("message", {}).get("content", "") or obj.get("response", "")
+                for raw in resp:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    chunk = (obj.get("message") or {}).get("content") or obj.get("response") or ""
+                    if chunk and ttft is None:
+                        ttft = time.perf_counter() - t0
+                    parts.append(chunk)
+                    if obj.get("done"):
+                        meta = obj
+            text = "".join(parts)
+            total_s = time.perf_counter() - t0
+            eval_ns = meta.get("eval_duration") or 0
+            eval_count = meta.get("eval_count") or 0
+            if eval_ns and eval_count:
+                tok_s = eval_count / (eval_ns / 1e9)
+            elif ttft is not None and total_s > ttft:
+                tok_s = max(0, len(text) - 1) / (total_s - ttft)
+            else:
+                tok_s = None
+            stats = {
+                "ttft": round(ttft, 3) if ttft is not None else None,
+                "tok_s": round(tok_s, 1) if tok_s is not None else None,
+                "eval_count": eval_count or None,
+                "total_s": round(total_s, 2),
+            }
+            with _STATS_LOCK:
+                _LAST_LLM_STATS.clear()
+                _LAST_LLM_STATS.update(stats)
+            return text, stats
         except Exception as exc:  # noqa: BLE001
             last = exc
             time.sleep(2)
     raise last  # type: ignore[misc]
+
+
+def ollama_chat(prompt, images=None, timeout=240):
+    text, _stats = ollama_chat_with_stats(prompt, images=images, timeout=timeout)
+    return text
 
 
 def parse_json_reply(text):
@@ -588,6 +709,7 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--auto", action="store_true", help="incremental run kicked by the 1-minute watchdog")
+    ap.add_argument("--no-progress", action="store_true", help="do not open the progress console")
     args = ap.parse_args(argv)
     if not _acquire_run_mutex():
         log("another analysis run is in progress; skip")
@@ -657,17 +779,44 @@ def main(argv=None):
         log("nothing to do")
         return
 
+    names = _session_name_map() if not args.no_progress else {}
+    items_meta = {}
+    for rid, rec, _path in targets:
+        t = rec.get("traceability") or {}
+        cid = str(t.get("conversation_id") or "")
+        items_meta[rid] = {
+            "group": names.get(cid) or t.get("project_name") or cid or "未知群聊",
+            "name": t.get("original_name") or rid[:12],
+            "kind": rec["media"]["kind"],
+        }
+    if not args.no_progress:
+        with _PROGRESS_LOCK:
+            _PROGRESS.clear()
+            _PROGRESS.update({
+                "started": _start, "total": len(targets), "done": 0,
+                "done_flag": False, "active": {}, "last": [], "stats": {},
+                "summary": {},
+            })
+        _save_progress()
+        _spawn_progress_window()
+
     new_results = {}
     errors = []
 
     def run_one(item):
         global _done
         rid, rec, path = item
+        meta = items_meta.get(rid, {})
+        with _PROGRESS_LOCK:
+            _PROGRESS["active"] = dict(meta, rid=rid, started=time.time())
+        _save_progress()
+        t_item = time.time()
         try:
             blk = process_item(rid, rec, path, frames_map.get(rid))
             status = blk.get("analyzer") if blk else "EMPTY"
         except Exception as exc:  # noqa: BLE001
             blk, status = None, f"ERR {type(exc).__name__}: {str(exc)[:80]}"
+        _record_llm_stats()
         _done += 1
         if blk is not None:
             new_results[rid] = blk
@@ -677,6 +826,18 @@ def main(argv=None):
             if rid in old_blocks:
                 results[rid] = old_blocks[rid]
             errors.append((rid, status))
+        with _PROGRESS_LOCK:
+            _PROGRESS["done"] = _done
+            _PROGRESS["last"].append({
+                "group": meta.get("group", ""), "name": meta.get("name", ""),
+                "kind": meta.get("kind", ""), "status": status,
+                "ok": blk is not None and status != FAILED_ANALYZER,
+                "sec": round(time.time() - t_item, 1),
+            })
+            _PROGRESS["last"] = _PROGRESS["last"][-30:]
+            if _done == _total:
+                _PROGRESS["active"] = {}
+        _save_progress()
         if _done % 5 == 0 or _done == _total or blk is None:
             log(f"{_done}/{_total} rid={rid[:8]} kind={rec['media']['kind']} {status}")
         return rid, blk, status
@@ -687,6 +848,12 @@ def main(argv=None):
     _rewrite_results(results)
     ok = sum(1 for b in new_results.values() if b.get("analyzer") == "ai-media")
     failed = sum(1 for b in new_results.values() if b.get("analyzer") == FAILED_ANALYZER)
+    if _PROGRESS:
+        with _PROGRESS_LOCK:
+            _PROGRESS["done_flag"] = True
+            _PROGRESS["active"] = {}
+            _PROGRESS["summary"] = {"ok": ok, "failed": failed, "errors": len(errors)}
+        _save_progress()
     log(f"done: recognized={ok}, failed={failed}, errors={len(errors)}")
     if errors:
         for rid, st in errors[:10]:

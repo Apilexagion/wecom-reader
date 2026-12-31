@@ -34,7 +34,8 @@ state = {"last_fg": 0, "cl": {}}
 MATCH = ("ollama", "llama-server", "run-node.cmd",
          "launch_code_review_mcp", "launch_codex_app_tools_mcp", "mcp-server.mjs")
 # never hide these (user / persistent windows)
-EXCLUDE = ("一键启动-3000", "infinite-canvas", "infinite canvas")
+EXCLUDE = ("一键启动-3000", "infinite-canvas", "infinite canvas",
+           "wecomreader ai 分析进度", "ai_progress.py")
 
 
 def cmdline(pid):

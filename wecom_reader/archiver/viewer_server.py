@@ -215,9 +215,16 @@ def api_messages():
 
 @app.route("/api/media/<path:rel>")
 def api_media(rel):
+    from . import video_transcode
     full = os.path.join(MEDIA_ARCHIVE, *rel.split("/"))
     if not os.path.isfile(full):
         return "", 404
+    # HEVC videos render as black in Chrome/Edge; serve an H.264 faststart copy
+    # (transcoded on demand and cached under media_archive/_transcoded/).
+    if os.path.splitext(full)[1].lower() in (".mp4", ".mov", ".m4v", ".mkv", ".avi"):
+        playable = video_transcode.ensure_playable(MEDIA_ARCHIVE, rel)
+        if playable and os.path.isfile(playable):
+            return send_file(playable, conditional=True)
     return send_file(full, conditional=True)
 
 
@@ -261,21 +268,98 @@ def api_status():
     })
 
 
-@app.route("/api/refresh", methods=["POST"])
-def api_refresh():
-    """Immediately pull latest data, archive new raw data, auto-summarize."""
+# Async refresh jobs: POST /api/refresh returns immediately; the UI polls
+# /api/refresh/status/<job_id>. Avoids blocking the browser for the full
+# decrypt + collect + summarize pass (which can take minutes over SMB).
+_REFRESH_JOBS: dict[str, dict] = {}
+_REFRESH_LOCK = threading.Lock()
+
+
+def _refresh_log(job, msg):
+    with _REFRESH_LOCK:
+        job["logs"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+        job["logs"] = job["logs"][-40:]
+        job["message"] = msg
+
+
+def _refresh_progress(job, stage, pct):
+    with _REFRESH_LOCK:
+        job["stage"] = stage
+        job["progress"] = pct
+        job["elapsed"] = round(time.time() - job["started"], 1)
+
+
+def _run_refresh_job(job_id):
     global AI_INDEX
+    job = _REFRESH_JOBS.get(job_id)
+    if not job:
+        return
     try:
+        _refresh_progress(job, "解密最新数据库", 5)
+        _refresh_log(job, "开始解密最新企微数据库…")
         r = reader.init(timeout=120, verbose=False)
+        _refresh_progress(job, "解密完成，增量采集落盘", 35)
+        _refresh_log(job, f"解密完成：{json.dumps(r, ensure_ascii=False)[:160]}")
         col = collector.collect(decrypted_dir=DECRYPTED, media_dir=MEDIA_DIR,
                                 media_archive_dir=MEDIA_ARCHIVE)
+        _refresh_progress(job, "采集完成，自动摘要", 75)
+        _refresh_log(job, f"采集完成：新增 {col.get('new_records', 0)} 条")
         s = summarize.auto_summarize_pending()
+        _refresh_progress(job, "刷新 AI 索引", 90)
+        _refresh_log(job, f"自动摘要：{s.get('auto_summarized', 0)} 条")
         AI_INDEX = load_ai_index()
         globals()["_AI_INDEX_MTIME"] = _manifest_mtime()
         _STATUS_CACHE["data"] = None
-        return jsonify({"success": True, "decrypt": r, "collect": col, "summarize": s})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        with _REFRESH_LOCK:
+            job["result"] = {"decrypt": r, "collect": col, "summarize": s}
+            job["progress"] = 100
+            job["stage"] = "完成"
+            job["success"] = True
+            job["done"] = True
+            job["elapsed"] = round(time.time() - job["started"], 1)
+        _refresh_log(job, "全部完成")
+    except Exception as e:  # noqa: BLE001
+        with _REFRESH_LOCK:
+            job["error"] = str(e)
+            job["success"] = False
+            job["done"] = True
+            job["stage"] = "失败"
+            job["elapsed"] = round(time.time() - job["started"], 1)
+        _refresh_log(job, f"失败：{e}")
+
+
+@app.route("/api/refresh", methods=["POST"])
+def api_refresh():
+    """Start an async pull-latest job; returns job_id immediately."""
+    now = time.time()
+    with _REFRESH_LOCK:
+        alive = [j for j in _REFRESH_JOBS.values() if not j["done"] and now - j["started"] < 900]
+        if alive:
+            j = alive[0]
+            return jsonify({"success": True, "job_id": j["id"], "busy": True,
+                            "stage": j["stage"], "progress": j["progress"]})
+        job_id = datetime.now().strftime("%Y%m%d%H%M%S") + "_" + str(os.getpid())
+        job = {"id": job_id, "started": now, "done": False, "success": None,
+               "stage": "排队中", "progress": 0, "message": "准备拉取…",
+               "elapsed": 0.0, "logs": [], "error": None, "result": None}
+        _REFRESH_JOBS[job_id] = job
+        # Keep only recent jobs
+        for old in list(_REFRESH_JOBS):
+            if old != job_id and now - _REFRESH_JOBS[old]["started"] > 1800:
+                _REFRESH_JOBS.pop(old, None)
+    t = threading.Thread(target=_run_refresh_job, args=(job_id,), daemon=True)
+    t.start()
+    return jsonify({"success": True, "job_id": job_id, "busy": False,
+                    "stage": "排队中", "progress": 0})
+
+
+@app.route("/api/refresh/status/<job_id>")
+def api_refresh_status(job_id):
+    with _REFRESH_LOCK:
+        job = _REFRESH_JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "unknown job"}), 404
+        return jsonify(dict(job, elapsed=round(time.time() - job["started"], 1) if not job["done"] else job["elapsed"]))
 
 
 @app.route("/api/manual-analyze", methods=["POST"])
