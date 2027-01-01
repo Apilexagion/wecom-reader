@@ -289,6 +289,71 @@ def extract_file(path, ext):
             detail = f"Excel 共 {len(names)} 个工作表，已读取 {sheets_read} 个、{rows_written} 行，{len(text)} 字"
             return _ok_ext(text, detail, bool(unrec), "；".join(unrec))
 
+        if ext == ".xls":
+            with open(path, "rb") as f:
+                magic = f.read(8)
+            if magic.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+                # True OLE2/BIFF8 legacy Excel. xlrd prints a warning for
+                # unknown formula functions; keep it out of the console.
+                import contextlib
+                import xlrd
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        wb = xlrd.open_workbook(path, formatting_info=False, logfile=io.StringIO())
+                        names = list(wb.sheet_names())
+                        lines, rows_written, chars, sheets_read, next_sheet = [], 0, 0, 0, None
+                        for nm in names:
+                            if chars >= MAX_CHARS:
+                                next_sheet = nm
+                                break
+                            sh = wb.sheet_by_name(nm)
+                            lines.append(f"[工作表 {nm}]")
+                            sheets_read += 1
+                            for r in range(sh.nrows):
+                                vals = []
+                                for c in range(sh.ncols):
+                                    cell = sh.cell(r, c)
+                                    v = cell.value
+                                    if cell.ctype == xlrd.XL_CELL_DATE:
+                                        try:
+                                            v = xlrd.xldate_as_datetime(v, wb.datemode).isoformat(sep=" ")
+                                        except Exception:  # noqa: BLE001
+                                            pass
+                                    s = str(v).strip()
+                                    if s:
+                                        vals.append(s)
+                                if not vals:
+                                    continue
+                                line = " | ".join(vals)
+                                lines.append(line[:300])
+                                rows_written += 1
+                                chars += len(line)
+                                if chars >= MAX_CHARS:
+                                    break
+                    except Exception as exc:  # noqa: BLE001
+                        return _fail_ext(f"旧版 Excel（.xls）无法打开或已损坏（{type(exc).__name__}: {str(exc)[:60]}）", "整个文件")
+                if rows_written == 0:
+                    return _fail_ext("xls 中没有读取到任何非空单元格内容", "全部工作表")
+                text = "\n".join(lines)[:MAX_CHARS]
+                unrec = []
+                if next_sheet:
+                    unrec.append(f"工作表「{next_sheet}」及其后未读取")
+                if chars > len(text) or (next_sheet and rows_written and chars >= MAX_CHARS):
+                    unrec.append("超出字符上限的后续单元格")
+                detail = f"xls 共 {len(names)} 个工作表，已读取 {sheets_read} 个、{rows_written} 行，{len(text)} 字"
+                return _ok_ext(text, detail, bool(unrec), "；".join(unrec))
+            # Some systems export HTML/SpreadsheetML tables with a .xls name
+            head = magic.lstrip().lower()
+            if head.startswith((b"<html", b"<!doctype", b"<?xml", b"<table", b"<workbook")):
+                raw = open(path, "r", encoding="utf-8", errors="ignore").read(200000)
+                raw = re.sub(r"<script.*?</script>|<style.*?</style>", " ", raw, flags=re.S)
+                text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", raw)).strip()
+                if len(text) < 10:
+                    return _fail_ext("xls（HTML/XML 表格）中未提取到正文文字", "整个文件")
+                return _ok_ext(text[:MAX_CHARS], f"xls 内嵌 HTML/XML 表格正文，{len(text)} 字",
+                               len(text) > MAX_CHARS, "超出字符上限的内容")
+            return _fail_ext("无法识别的 .xls 文件格式（非 OLE2/BIFF8 或 HTML/XML 表格）", "整个文件")
+
         if ext == ".docx":
             try:
                 with zipfile.ZipFile(path) as z:
